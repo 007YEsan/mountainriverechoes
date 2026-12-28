@@ -1563,11 +1563,25 @@ _QQ_PLAY_FIELDS = (   # 优先级: m4a 系列(浏览器/解码器兼容最好) >
 
 
 def _qqmusic_link_by_mid(mid):
-    """mid -> 新鲜直链。官方 musicu 的 vkey 接口对匿名请求已不返回 purl, api.vkeys.cn 也要 key 了,
-    所以按可用性依次试解析源: 每个源返回的都是内嵌 vkey 的短效链, 但每次调用都重新签发,
+    """mid -> 新鲜直链。优先走官方 PC Web 的 CgiGetVkey 协议(最稳, 不依赖任何第三方私人接口),
+    拿不到再依次试第三方解析源兜底。每个源返回的都是内嵌 vkey 的短效链, 但每次调用都重新签发,
     等效于「随用随续」。拿到链当场 Range 试听验活, 只认 200/206, 免得把别的失效链又写回去。"""
     h = {'user-agent': UA, 'Referer': 'https://y.qq.com/'}
     cands = []
+    # 首选: 官方 musicu.fcg 的 CgiGetVkey(PC Web 协议), 匿名即可, 返回 sip+purl 拼成直链
+    with suppress(Exception):
+        _o = {'user-agent': UA, 'Referer': 'https://y.qq.com/', 'Origin': 'https://y.qq.com/'}
+        _payload = {'req_0': {'module': 'vkey.GetVkeyServer', 'method': 'CgiGetVkey',
+                              'param': {'guid': '3982823384', 'songmid': [mid], 'songtype': [0],
+                                        'uin': '0', 'loginflag': 1, 'platform': '20'}}}
+        _j = requests.post('https://u.y.qq.com/cgi-bin/musicu.fcg', data=json.dumps(_payload),
+                           headers=_o, timeout=(5, 15)).json()
+        _d = (_j.get('req_0') or {}).get('data') or {}
+        _sip = _d.get('sip') or []
+        _purl = (((_d.get('midurlinfo') or [{}])[0] or {}).get('purl')) or ''
+        if _sip and _purl:
+            cands.append(_sip[0] + _purl)
+    # 兜底: 第三方解析源
     with suppress(Exception):
         j = requests.get(f'https://api.hk0.cc/api/qqmusic?mid={mid}', headers=h, timeout=(5, 15), verify=False).json()
         cands += [j.get(k) for k, _ in _QQ_PLAY_FIELDS]
@@ -2108,6 +2122,16 @@ def api_preview():
         song = _library_song_lookup(request.args.get('n'), request.args.get('s'), request.args.get('src'))
     if song is None:
         return jsonify({'error': '会话过期或曲目不存在'}), 404
+    # 本地落盘曲目: download_url 形如 local:<相对 downloads/ 的路径>, 直接读本地文件, 永不失效
+    _du = str(getattr(song, 'download_url', '') or '')
+    if _du.startswith('local:'):
+        _rel = _du[len('local:'):].lstrip('/\\')
+        _fp = (DOWNLOAD_DIR / _rel).resolve()
+        if not str(_fp).startswith(str(DOWNLOAD_DIR.resolve())):
+            return jsonify({'error': '非法本地路径'}), 403
+        if not _fp.is_file():
+            return jsonify({'error': '本地文件缺失, 请重新下载'}), 404
+        return send_from_directory(DOWNLOAD_DIR, _rel, conditional=True)
     headers = {}
     mc = None
     with state_lock:
