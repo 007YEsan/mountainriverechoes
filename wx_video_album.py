@@ -201,22 +201,56 @@ def page_ctx(body):
     return ctx
 
 
+def _mpaudio_attr(tag, key):
+    """取标签属性值。必须要求属性名前是空白/开头, 避免命中 src URL 查询串里的同名参数
+    (如 src="...&play_length=" 这种, 用裸 key= 会抓到空值)。"""
+    m = re.search(rf'(?:^|\s){re.escape(key)}\s*=\s*"([^"]*)"', tag)
+    return m.group(1).strip() if m else ''
+
+
 def parse_voices(body):
-    """正文里的 mpvoice 音频: voice_encode_fileid + 紧邻的 title/singer_name 等。
-    返回 [{voice_id, name, singers, duration_s, ...}]"""
+    """正文里的 mpvoice 音频, 两种形态都要认:
+      A) 老属性串: voice_encode_fileid="..." title="..." singer_name="..." voice_duration="..."
+      B) 新编辑器整标签 <mp-common-mpaudio name= author= play_length= voice_encode_fileid=>
+         (name=形如「《生如夏花》朴树」, author=是公众号署名; play_length 毫秒)
+    返回 [{voice_id, name, singers, duration_s, kind}]"""
     out = []
+    seen = set()
+
+    def _push(voice_id, name, singer, dur):
+        if not voice_id or voice_id in seen:
+            return
+        seen.add(voice_id)
+        out.append({'voice_id': voice_id, 'name': name or voice_id, 'singers': singer,
+                    'duration_s': int(dur or 0), 'kind': 'audio'})
+
+    # A) 老属性串
     for m in re.finditer(
             r"voice_encode_fileid\s*=\s*\"([^\"]+)\".{0,2000}?"
             r"title\s*=\s*\"([^\"]*)\".{0,2000}?singer_name\s*=\s*\"([^\"]*)\""
             r".{0,2000}?(?P<dur>voice_duration\s*=\s*\"(\d+)\")?",
             body, re.S):
-        voice_id = m.group(1)
-        title = m.group(2).strip()
-        singer = m.group(3).strip()
+        dur = 0
         with suppress(Exception):
             dur = int(m.group(5))
-        out.append({'voice_id': voice_id, 'name': title or voice_id, 'singers': singer,
-                    'duration_s': dur if 'dur' in locals() else 0, 'kind': 'audio'})
+        _push(m.group(1), m.group(2).strip(), m.group(3).strip(), dur)
+
+    # B) 新版 <mp-common-mpaudio ...> 整标签
+    for m in re.finditer(r'<mp-common-mpaudio\b[^>]*>', body, re.I):
+        tag = m.group(0)
+        voice_id = _mpaudio_attr(tag, 'voice_encode_fileid')
+        if not voice_id:
+            continue
+        name = _mpaudio_attr(tag, 'name')
+        singer = _mpaudio_attr(tag, 'author')
+        try:
+            plen = float(_mpaudio_attr(tag, 'play_length') or 0)
+            # play_length 是毫秒; 兼容个别写成秒的小值
+            dur = int(plen / 1000) if plen > 10000 else int(plen)
+        except Exception:
+            dur = 0
+        _push(voice_id, name, singer, dur)
+
     return out
 
 

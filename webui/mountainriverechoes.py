@@ -1446,9 +1446,13 @@ def _bili_watch_url(song):
                 return f'https://www.bilibili.com/video/{o}'
             return None
         if isinstance(o, dict):
+            # 分P视频: raw_data.search 里带 p(分P号), 拼 ?p=N 让 yt-dlp 定位到正确分P, 避免专辑曲目全播成 p01
+            p = o.get('p')
             for v in o.values():
                 r = dig(v, depth + 1)
                 if r:
+                    if isinstance(p, int) and p > 1 and 'bilibili.com/video/' in r and '?' not in r:
+                        return f'{r}?p={p}'
                     return r
         if isinstance(o, list):
             for v in o[:10]:
